@@ -21,7 +21,9 @@ using Microsoft.Win32;
 namespace QuotaWidget {
     sealed class Reading {
         public string Compact, Details;
-        public double? FiveHourRemaining;
+        public double? FiveHourRemaining, WeekRemaining;
+        public DateTime? FiveReset, WeekReset;
+        public Dictionary<string,decimal> Balances = new Dictionary<string,decimal>();
         public DateTime At = DateTime.Now;
     }
     static class Data {
@@ -47,13 +49,17 @@ namespace QuotaWidget {
             if (mins != null) {
                 double m = Number(mins);
                 if (m == 300) reading.FiveHourRemaining = 100-used;
+                if (m == 10080) reading.WeekRemaining = 100-used;
                 if (m <= 0) throw new FormatException("周期无效");
                 label = m % 1440 == 0 ? (m/1440).ToString("0.##")+"天" : m % 60 == 0 ? (m/60).ToString("0.##")+"小时" : m.ToString("0.##")+"分钟";
             }
             string reset = "重置时间未知";
             if (Get(w,"resetsAt") != null) {
                 double seconds = Number(Get(w,"resetsAt"));
-                reset = "重置 " + new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(seconds).ToLocalTime().ToString("MM-dd HH:mm");
+                DateTime local = new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(seconds).ToLocalTime();
+                if(mins!=null && Number(mins)==300)reading.FiveReset=local;
+                if(mins!=null && Number(mins)==10080)reading.WeekReset=local;
+                reset = "重置 " + local.ToString("MM-dd HH:mm");
             }
             return label+"剩余 "+(100-used).ToString("0.#",CultureInfo.InvariantCulture)+"%（"+reset+"）";
         }
@@ -85,6 +91,7 @@ namespace QuotaWidget {
             var items = Get(d,"balance_infos") as object[];
             if (items == null || items.Length == 0) throw new FormatException("未返回余额");
             var lines = new List<string>(); var compact = new List<string>();
+            var balances=new Dictionary<string,decimal>();
             foreach (object item in items) {
                 var b = Obj(item);
                 string currency = Get(b,"currency") as string;
@@ -92,10 +99,11 @@ namespace QuotaWidget {
                 decimal total = Money(Get(b,"total_balance"));
                 decimal grant = Money(Get(b,"granted_balance"));
                 decimal topup = Money(Get(b,"topped_up_balance"));
+                balances[currency]=total;
                 compact.Add((currency=="CNY" ? "¥" : currency=="USD" ? "$" : currency+" ")+total.ToString("0.##",CultureInfo.InvariantCulture));
                 lines.Add(currency+" 总余额 "+total.ToString(CultureInfo.InvariantCulture)+"；赠金 "+grant.ToString(CultureInfo.InvariantCulture)+"；充值 "+topup.ToString(CultureInfo.InvariantCulture));
             }
-            return new Reading { Compact = "DeepSeek  "+String.Join(" / ",compact)+(available ? "" : "（不可调用）"), Details = (available ? "账户可调用" : "账户不可调用")+Environment.NewLine+String.Join(Environment.NewLine,lines) };
+            return new Reading { Balances=balances, Compact = "DeepSeek  "+String.Join(" / ",compact)+(available ? "" : "（不可调用）"), Details = (available ? "账户可调用" : "账户不可调用")+Environment.NewLine+String.Join(Environment.NewLine,lines) };
         }
     }
     static class LocalState {
@@ -225,6 +233,11 @@ namespace QuotaWidget {
         string storageWarning;
         bool busy, dead, dragging, refreshPending; Point anchor, origin;
         readonly bool demo;
+        readonly DailyUsage daily;
+        bool ring=true;
+        string usageWarning;
+        UsagePopup popup;
+        static readonly string ThemePath=Path.Combine(LocalState.Root,"theme.txt");
         int currentDpi=96; bool lightTheme;
         [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls,string name);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect rect);
@@ -279,16 +292,17 @@ namespace QuotaWidget {
                 g.SmoothingMode=previous;
             }
         }
-        internal static Size MeasureTextBlock(float dpi,string a,string b,out int lineHeight,out int pad) {
+        internal static Size MeasureTextBlock(float dpi,string a,string b,out int lineHeight,out int pad,int minWidth=150) {
             float scale=dpi/96f; pad=(int)Math.Ceiling(4*scale);
             using(var bitmap=new Bitmap(1,1))using(var g=Graphics.FromImage(bitmap))using(var font=DisplayFont(scale)) {
                 lineHeight=(int)Math.Ceiling(font.GetHeight(g))+(int)Math.Ceiling(2*scale);
                 float width=Math.Max(g.MeasureString(a,font,Int32.MaxValue,StringFormat.GenericTypographic).Width,g.MeasureString(b,font,Int32.MaxValue,StringFormat.GenericTypographic).Width);
-                return new Size((int)Math.Ceiling(Math.Min(320*scale,Math.Max(150*scale,width+2*pad+4*scale))),2*lineHeight+2*pad);
+                return new Size((int)Math.Ceiling(Math.Min(320*scale,Math.Max(minWidth*scale,width+2*pad+4*scale))),2*lineHeight+2*pad);
             }
         }
         public Widget(bool isDemo, bool smoke) {
             demo = isDemo;
+            daily=demo?DailyUsage.Demo():new DailyUsage();
             if(!demo) {
                 try { key=LocalState.LoadKey(); }catch { storageWarning="本地加密密钥读取失败，请重新设置密钥。"; }
                 try { LocalState.RefreshStartupIfEnabled(); }catch { storageWarning="自启动路径更新失败，请在菜单检查。"; }
@@ -297,6 +311,15 @@ namespace QuotaWidget {
             AutoScaleMode=AutoScaleMode.None; StartPosition=FormStartPosition.Manual; Cursor=Cursors.Hand;
             MouseDown+=Down; MouseMove+=MovePointer; MouseUp+=Up;
             var menu = new ContextMenuStrip();
+            if(!demo)try { ring=!File.Exists(ThemePath)||File.ReadAllText(ThemePath)!="classic"; }
+            catch { storageWarning="主题读取失败"; }
+            var themes=new ToolStripMenuItem("主题");
+            var circle=themes.DropDownItems.Add("透明圆环") as ToolStripMenuItem;
+            var classic=themes.DropDownItems.Add("单色刻度") as ToolStripMenuItem;
+            themes.DropDownOpening+=delegate { circle.Checked=ring; classic.Checked=!ring; };
+            circle.Click+=delegate { SwitchTheme(true); };
+            classic.Click+=delegate { SwitchTheme(false); };
+            menu.Items.Add(themes);
             menu.Items.Add("刷新",null,async delegate { await RefreshData(); });
             menu.Items.Add("设置 DeepSeek 密钥（本机加密保存）",null,delegate { SetKey(); });
             menu.Items.Add("清除 DeepSeek 密钥（含本地保存）",null,delegate {
@@ -320,7 +343,7 @@ namespace QuotaWidget {
             appearance.Interval=750; appearance.Tick+=delegate { bool theme=IsLight(); int dpi=ReadDpi(); if(theme!=lightTheme || dpi!=currentDpi) { lightTheme=theme;currentDpi=dpi;Render(); } KeepOnTop(); };
             Shown+=async delegate { currentDpi=ReadDpi();lightTheme=IsLight();Render();Place();
                 if(!demo)try { var saved=LocalState.LoadPosition();if(saved.HasValue)Location=LocalState.Clamp(saved.Value,Size,Screen.FromPoint(saved.Value).Bounds); }catch { storageWarning="保存的位置读取失败，已使用默认位置。"; }
-                KeepOnTop();timer.Start();appearance.Start();await RefreshData(); };
+                KeepOnTop();timer.Start();appearance.Start();await RefreshData();if(smoke && !dead)Details(); };
             VisibleChanged+=delegate { if(Visible && IsHandleCreated) { Render();KeepOnTop(); } };
             FormClosed+=delegate { dead=true; timer.Stop();appearance.Stop();closing.Cancel();tray.Visible=false;tray.Dispose();timer.Dispose();appearance.Dispose();key=null; };
             if (smoke) { var exit=new System.Windows.Forms.Timer { Interval=2000 }; exit.Tick+=delegate { exit.Stop(); exit.Dispose(); Close(); }; exit.Start(); }
@@ -341,21 +364,63 @@ namespace QuotaWidget {
         void Up(object sender,MouseEventArgs e) { ((Control)sender).Capture=false;KeepOnTop();
             if(e.Button==MouseButtons.Left && dragging && !demo)try { Location=LocalState.Clamp(Location,Size,Screen.FromPoint(Location).Bounds);LocalState.SavePosition(Location); }catch { storageWarning="位置保存失败，本次仍可拖动。"; }
             if(e.Button==MouseButtons.Left && !dragging)Details(); }
+        void SwitchTheme(bool value) {
+            ring=value; Render();
+            if(!demo)try { LocalState.AtomicWrite(ThemePath,Encoding.UTF8.GetBytes(ring?"ring":"classic")); }
+            catch { storageWarning="主题保存失败"; }
+        }
+        static void PaintRing(Graphics g,float scale,Color ink,double? left,string label,string balance,int width) {
+            g.ScaleTransform(scale,scale);
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using(var track=new Pen(Color.FromArgb(62,ink),2.7f))
+            using(var arc=new Pen(ink,2.7f))
+            using(var glyph=new Pen(ink,1.8f))
+            using(var face=DisplayFont(1))
+            using(var text=new SolidBrush(ink))
+            using(var secondary=new SolidBrush(Color.FromArgb(210,ink)))
+            using(var fmt=new StringFormat(StringFormat.GenericTypographic)) {
+                var bounds=new RectangleF(5,5,30,30);
+                g.DrawEllipse(track,bounds);
+                arc.StartCap=arc.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+                if(left>=100)g.DrawEllipse(arc,bounds);
+                else if(left>0)g.DrawArc(arc,bounds,-90,(float)left.Value*3.6f);
+                glyph.StartCap=glyph.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+                g.DrawLines(glyph,new PointF[]{new PointF(14,16),new PointF(18,20),new PointF(14,24)});
+                g.DrawLine(glyph,20,24,26,24);
+                fmt.FormatFlags|=StringFormatFlags.NoWrap;
+                fmt.Trimming=StringTrimming.EllipsisCharacter;
+                float w=width/scale-45;
+                g.DrawString(label,face,text,new RectangleF(43,4,w,16),fmt);
+                g.DrawString(balance,face,secondary,new RectangleF(43,20,w,17),fmt);
+            }
+            g.ResetTransform();
+        }
         void Render() {
             if(dead || !IsHandleCreated)return;
             string a=(demo ? "[演示] " : "")+(codex==null ? "Codex  "+(cxError=="等待刷新" ? cxError : "未连接 · 点击详情") : codex.Compact+(cxError==null ? "" : " [过期]"));
             string b=(demo ? "[演示] " : "")+(deepseek==null ? "DeepSeek  "+(String.IsNullOrWhiteSpace(key) ? "未设置密钥" : "未连接 · 点击详情") : deepseek.Compact+(dsError==null ? "" : " [过期]"));
-            int row,pad; Size size=MeasureTextBlock(currentDpi,a,b,out row,out pad); Size=size;
+            int row,pad; Size size=MeasureTextBlock(currentDpi,a,b,out row,out pad);
+            float scale=currentDpi/96f;
+            double? left=codex==null || cxError!=null ? null : codex.FiveHourRemaining;
+            string label=(demo?"[演示] ":"")+"Codex  5h  "+(left.HasValue?left.Value.ToString("0.#")+"%":"—");
+            if(ring) {
+                size=MeasureTextBlock(currentDpi,label,b,out row,out pad,100);
+                size=new Size(size.Width+(int)Math.Ceiling(39*scale),(int)Math.Ceiling(40*scale));
+            }
+            Size=size;
             if(!dragging)Location=LocalState.Clamp(Location,size,Screen.FromPoint(Location).Bounds);
             using(var bitmap=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb)) {
                 using(var g=Graphics.FromImage(bitmap))using(var font=DisplayFont(currentDpi/96f))using(var brush=new SolidBrush(lightTheme ? Color.FromArgb(24,27,32) : Color.FromArgb(247,247,250)))using(var format=new StringFormat(StringFormat.GenericTypographic)) {
                     // Alpha=1 preserves a rectangular hit surface while remaining visually transparent.
                     g.Clear(Color.FromArgb(1,0,0,0));g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                     format.FormatFlags |= StringFormatFlags.NoWrap;format.Trimming=StringTrimming.EllipsisCharacter;
+                    if(ring)PaintRing(g,scale,brush.Color,left,label,b,size.Width);
+                    else {
                     g.DrawString(a,font,brush,new RectangleF(pad,pad,size.Width-2*pad,row),format);
                     if(codex!=null && codex.FiveHourRemaining.HasValue && cxError==null)
                         DrawMeter(g,font,a,pad,row,currentDpi/96f,codex.FiveHourRemaining.Value,brush.Color);
                     g.DrawString(b,font,brush,new RectangleF(pad,pad+row,size.Width-2*pad,row),format);
+                    }
                 }
                 IntPtr screen=GetDC(IntPtr.Zero),memory=CreateCompatibleDC(screen),handle=IntPtr.Zero,previous=IntPtr.Zero;
                 try { handle=bitmap.GetHbitmap(Color.FromArgb(0));previous=SelectObject(memory,handle);var pos=new NativePoint(Left,Top);var zero=new NativePoint(0,0);var dimensions=new NativeSize(size.Width,size.Height);var blend=new Blend { Op=0,Flags=0,Alpha=255,Format=1 }; if(!UpdateLayeredWindow(Handle,screen,ref pos,ref dimensions,memory,ref zero,0,ref blend,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
@@ -369,7 +434,19 @@ namespace QuotaWidget {
             }
         }
         string Info(Reading value,string error) { return (value==null ? "无有效数据" : value.Details+"\r\n最后成功："+value.At.ToString("MM-dd HH:mm:ss"))+(error==null ? "" : "\r\n状态："+error+(value==null ? "" : "；以上为上次成功数据，已过期")); }
-        void Details() { MessageBox.Show(this,(demo ? "演示数据，不代表账户额度\r\n\r\n" : "")+"Codex\r\n"+Info(codex,cxError)+"\r\n\r\nDeepSeek\r\n"+Info(deepseek,dsError)+"\r\n\r\n"+(storageWarning==null ? "" : storageWarning+"\r\n")+"独立浮窗，与天气并行；不是原生 Widgets 替换。\r\n左键拖动；右键设置密钥、刷新或退出。","额度详情",MessageBoxButtons.OK,MessageBoxIcon.Information); }
+        void Details() {
+            if(popup!=null && !popup.IsDisposed) { popup.Activate();return; }
+            popup=new UsagePopup(currentDpi,()=>codex,()=>deepseek,daily,
+                ()=>String.Join(" · ",Array.FindAll(new[]{demo?"演示":null,cxError,dsError,usageWarning,storageWarning},s=>!String.IsNullOrWhiteSpace(s))),RawDetails);
+            popup.StartPosition=FormStartPosition.Manual;
+            var area=Screen.FromControl(this).WorkingArea;
+            int gap=currentDpi/12;
+            int y=Top-gap-popup.Height;
+            if(y<area.Top)y=Bottom+gap;
+            popup.Location=LocalState.Clamp(new Point(Left,y),popup.Size,area);
+            popup.Show(this);
+        }
+        void RawDetails() { MessageBox.Show(this,(demo ? "演示数据，不代表账户额度\r\n\r\n" : "")+"Codex\r\n"+Info(codex,cxError)+"\r\n\r\nDeepSeek\r\n"+Info(deepseek,dsError)+"\r\n\r\n"+(storageWarning==null ? "" : storageWarning+"\r\n")+"独立浮窗，与天气并行；不是原生 Widgets 替换。\r\n左键拖动；右键设置密钥、刷新或退出。","额度详情",MessageBoxButtons.OK,MessageBoxIcon.Information); }
         void SetKey() {
             if(demo) { MessageBox.Show(this,"演示模式不读取真实账户，请退出后正常启动。"); return; }
             using(var dialog=new Form { Text="DeepSeek 密钥（Windows 当前用户加密）",Size=new Size(440,195),StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false }) {
@@ -393,7 +470,7 @@ namespace QuotaWidget {
         async Task RefreshData() {
             if(busy || dead)return; busy=true;
             try {
-                if(demo) { codex=Data.Codex(Data.Json("{\"rateLimits\":{\"primary\":{\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"usedPercent\":40,\"windowDurationMins\":10080}}}")); deepseek=Data.DeepSeek(Data.Json("{\"is_available\":true,\"balance_infos\":[{\"currency\":\"CNY\",\"total_balance\":\"42.50\",\"granted_balance\":\"2.50\",\"topped_up_balance\":\"40\"}]}")); cxError=null; dsError=null; }
+                if(demo) { codex=Data.Codex(Data.Json("{\"rateLimits\":{\"primary\":{\"usedPercent\":25,\"windowDurationMins\":300},\"secondary\":{\"usedPercent\":40,\"windowDurationMins\":10080}}}")); deepseek=Data.DeepSeek(Data.Json("{\"is_available\":true,\"balance_infos\":[{\"currency\":\"CNY\",\"total_balance\":\"42.50\",\"granted_balance\":\"2.50\",\"topped_up_balance\":\"40\"}]}")); codex.FiveReset=DateTime.Now.AddMinutes(111); codex.WeekReset=DateTime.Now.AddDays(3); cxError=null; dsError=null; }
                 else { await Task.WhenAll(RefreshCodex(),RefreshDeepSeek()); }
             } finally {
                 busy=false; if(!dead)Render();
@@ -404,7 +481,9 @@ namespace QuotaWidget {
         async Task RefreshDeepSeek() {
             string requestedKey=key;
             if(String.IsNullOrWhiteSpace(requestedKey)) { dsError="尚未设置密钥（右键设置）"; return; }
-            try { var value=await Providers.DeepSeek(requestedKey,closing.Token); if(requestedKey==key) { deepseek=value; dsError=null; } }
+            try { var value=await Providers.DeepSeek(requestedKey,closing.Token); if(requestedKey==key) { deepseek=value; dsError=null;
+                try { daily.Sample(requestedKey,value.Balances); usageWarning=daily.SaveFailed?"今日用量仅保存在内存":null; }
+                catch { usageWarning="今日累计记录异常"; } } }
             catch(Exception ex) { if(requestedKey==key)dsError=Safe(ex,"DeepSeek"); }
         }
         static string Safe(Exception ex,string provider) {
@@ -425,6 +504,8 @@ namespace QuotaWidget {
                 Assert(Data.Codex(old).Compact.Contains("5h 75%"),"legacy fallback, percent, null secondary");
                 Assert(Data.Codex(old).FiveHourRemaining==75,"5h remaining");
                 var multi=Data.Json("{\"rateLimits\":{\"primary\":{\"usedPercent\":99}},\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"usedPercent\":0,\"windowDurationMins\":10080,\"resetsAt\":1900000000}}}}");
+                DailyUsage.Test();
+                Assert(Data.Codex(multi).WeekRemaining==100 && Data.Codex(multi).WeekReset.HasValue,"weekly reset");
                 Assert(!Data.Codex(multi).FiveHourRemaining.HasValue,"7d has no meter");
                 Assert(Data.Codex(multi).Compact.Contains("7d 100%"),"codex bucket priority and window label");
                 Reject(delegate { Data.Codex(Data.Json("{\"rateLimits\":{\"primary\":{\"usedPercent\":101}}}")); },"invalid percent rejected");
@@ -453,7 +534,11 @@ namespace QuotaWidget {
                 Assert(LocalState.Clamp(new Point(-1100,-10),new Size(200,40),new Rectangle(-1920,0,1920,1080))==new Point(-1100,0),"negative-coordinate monitor positioning");
                 Assert(LocalState.StartupCommand(@"C:\Program Files\QuotaWidget\QuotaWidget.exe")=="\"C:\\Program Files\\QuotaWidget\\QuotaWidget.exe\"","startup path quoted without secret arguments");
                 Assert(!LocalState.ValidKey("a\rb") && !LocalState.ValidKey("a b") && LocalState.ValidKey("dummy-test-key"),"key whitespace rejected");
-                Console.WriteLine("19 checks passed."); return 0;
+                var now=new DateTime(2026,12,22,10,0,0);
+                Assert(UsagePopup.Reset(now.AddMinutes(61),false,now)=="1 小时 1 分钟后重置","relative 5h reset");
+                Assert(UsagePopup.Reset(now.AddDays(2),true,now)=="12月24日 10:00 重置","local 7d reset");
+                Assert(UsagePopup.Reset(null,false,now)=="重置时间 --" && UsagePopup.Reset(now,false,now)=="等待刷新","unknown or elapsed reset");
+                Console.WriteLine("All checks passed."); return 0;
             } catch(Exception ex) { Console.WriteLine(ex.Message); return 1; }
         }
         static int PersistenceTest() {
