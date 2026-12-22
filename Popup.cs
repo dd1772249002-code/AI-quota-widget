@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -88,7 +88,19 @@ namespace QuotaWidget {
             int mins=(int)Math.Ceiling((reset.Value-now).TotalMinutes);
             return (mins>=60?mins/60+" 小时 ":"")+mins%60+" 分钟后重置";
         }
-        void WindowRow(Graphics g,int y,bool week,double? left,DateTime? reset,Color color) {
+        internal static readonly Color Low=Color.FromArgb(255,83,89);
+        internal static Color QuotaColor(double? left) {
+            if(!left.HasValue)return Color.Silver;
+            Color green=Color.FromArgb(102,231,162), orange=Color.FromArgb(255,158,62);
+            if(left>=60)return green;
+            if(left<=20)return Low;
+            Color a=left>=40?orange:Low, b=left>=40?green:orange;
+            double t=(left.Value-(left>=40?40:20))/20;
+            return Color.FromArgb((int)Math.Round(a.R+(b.R-a.R)*t),
+                (int)Math.Round(a.G+(b.G-a.G)*t),(int)Math.Round(a.B+(b.B-a.B)*t));
+        }
+        void WindowRow(Graphics g,int y,bool week,double? left,DateTime? reset) {
+            Color color=QuotaColor(left);
             Label(g,week?"7d":"5h",18,y,32,14,ink,true);
             Label(g,left.HasValue?left.Value.ToString("0.#")+"%":"--",52,y,80,16,color,true);
             Label(g,Reset(reset,week,DateTime.Now),132,y,190,12,muted,false,true);
@@ -104,8 +116,8 @@ namespace QuotaWidget {
             Label(g,"Codex",17,14,90,19,ink,true);
             Label(g,"剩余额度",89,16,110,12,muted);
             var cx=codex();
-            WindowRow(g,50,false,cx==null?null:cx.FiveHourRemaining,cx==null?null:cx.FiveReset,Color.FromArgb(255,132,83));
-            WindowRow(g,102,true,cx==null?null:cx.WeekRemaining,cx==null?null:cx.WeekReset,Color.FromArgb(102,231,162));
+            WindowRow(g,50,false,cx==null?null:cx.FiveHourRemaining,cx==null?null:cx.FiveReset);
+            WindowRow(g,102,true,cx==null?null:cx.WeekRemaining,cx==null?null:cx.WeekReset);
             using(var line=new Pen(Color.FromArgb(44,44,47)))g.DrawLine(line,20,160,W-20,160);
             Label(g,"DeepSeek",17,172,115,18,ink,true);
             Label(g,"今日累计使用（估算）",140,174,186,12,muted,false,true);

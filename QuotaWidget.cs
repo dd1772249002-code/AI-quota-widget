@@ -403,10 +403,16 @@ namespace QuotaWidget {
             foreach(string currency in deepseek.Balances.Keys)return daily.Remaining(currency);
             return null;
         }
-        static void DrawGauge(Graphics g,float center,double? percent,bool api) {
+        internal static bool LowBalance(Reading value) {
+            decimal cny;
+            return value!=null && value.Balances.TryGetValue("CNY",out cny) && cny<4m;
+        }
+        internal static bool LowQuota(double? left) { return left<20; }
+        static void DrawGauge(Graphics g,float center,double? percent,bool api,bool low) {
+            Color ink=low?UsagePopup.Low:Color.White;
             var bounds=new RectangleF(center-12,4,24,24);
-            using(var track=new Pen(Color.FromArgb(66,Color.White),2))
-            using(var arc=new Pen(Color.White,2)) {
+            using(var track=new Pen(Color.FromArgb(low?115:66,ink),2))
+            using(var arc=new Pen(ink,2)) {
                 g.DrawEllipse(track,bounds);
                 arc.StartCap=arc.EndCap=System.Drawing.Drawing2D.LineCap.Round;
                 if(percent>=100)g.DrawEllipse(arc,bounds);
@@ -432,11 +438,11 @@ namespace QuotaWidget {
 
             }
         }
-        static void PaintRings(Graphics g,float scale,double? left,double? balance) {
+        void PaintRings(Graphics g,float scale,double? left,double? balance) {
             g.ScaleTransform(scale,scale);
             g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            DrawGauge(g,19,left,false);
-            DrawGauge(g,57,balance,true);
+            DrawGauge(g,19,left,false,LowQuota(left));
+            DrawGauge(g,57,balance,true,balance.HasValue && LowBalance(deepseek));
             g.ResetTransform();
         }
         void Render() {
@@ -552,6 +558,17 @@ namespace QuotaWidget {
                     var pos=Widget.WeatherPoint(screen,bar,gauge,192);
                     Assert(screen.Contains(new Rectangle(pos,gauge)),"weather stays inside primary screen");
                 }
+                Assert(Widget.LowQuota(19.99) && !Widget.LowQuota(20) && !Widget.LowQuota(null),"5h warning threshold");
+                var warningSample=new Reading();
+                warningSample.Balances["USD"]=1m;
+                Assert(!Widget.LowBalance(warningSample),"no RMB warning for USD");
+                warningSample.Balances["CNY"]=4m;
+                Assert(!Widget.LowBalance(warningSample),"4 RMB stays white");
+                warningSample.Balances["CNY"]=3.99m;
+                Assert(Widget.LowBalance(warningSample),"3.99 RMB warning");
+                Assert(UsagePopup.QuotaColor(10)==UsagePopup.Low && UsagePopup.QuotaColor(40).G==158 &&
+                    UsagePopup.QuotaColor(80).G==231 && UsagePopup.QuotaColor(30).G>83 &&
+                    UsagePopup.QuotaColor(50).G<231,"Codex red orange green transitions");
                 DailyUsage.Test();
                 Assert(Data.Codex(multi).WeekRemaining==100 && Data.Codex(multi).WeekReset.HasValue,"weekly reset");
                 Assert(!Data.Codex(multi).FiveHourRemaining.HasValue,"7d has no meter");
