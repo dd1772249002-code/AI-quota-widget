@@ -12,7 +12,7 @@ namespace QuotaWidget {
         readonly float zoom;
         readonly Timer pulse = new Timer { Interval=1000 };
         const int W=340;
-        readonly Color ink=Color.FromArgb(27,35,48), muted=Color.FromArgb(91,104,124);
+        readonly Color ink=Color.FromArgb(246,246,248), muted=Color.FromArgb(177,177,185);
         static GraphicsPath Round(float x,float y,float width,float height,float radius) {
             float d=radius*2;
             var p=new GraphicsPath();
@@ -25,7 +25,7 @@ namespace QuotaWidget {
             zoom=dpi/96f;
             AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
             StartPosition=FormStartPosition.Manual; ShowInTaskbar=false; TopMost=true;
-            DoubleBuffered=true; BackColor=Color.FromArgb(250,251,253);
+            DoubleBuffered=true; BackColor=Color.Black;
             var ds=deepseek();
             int count=ds==null || ds.Balances==null ? 1 : Math.Max(1,ds.Balances.Count);
             ClientSize=new Size((int)Math.Ceiling(W*zoom),(int)Math.Ceiling((248+count*56)*zoom));
@@ -34,8 +34,11 @@ namespace QuotaWidget {
                 Bounds=new Rectangle((int)(237*zoom),(int)(11*zoom),(int)(85*zoom),(int)(30*zoom)),
                 Font=new Font("Microsoft YaHei UI",12*zoom,FontStyle.Regular,GraphicsUnit.Pixel), Cursor=Cursors.Hand };
             more.FlatAppearance.BorderSize=0;
+            more.BackColor=Color.Black;
+            more.FlatAppearance.MouseOverBackColor=Color.FromArgb(35,35,37);
+            more.FlatAppearance.MouseDownBackColor=Color.FromArgb(53,53,57);
             more.Click+=delegate { Close(); details(); }; Controls.Add(more);
-            Deactivate+=delegate { if(!IsDisposed && Visible)Close(); };
+            Deactivate+=delegate { if(!Disposing && !IsDisposed && Visible)Close(); };
             KeyPreview=true; KeyDown+=delegate(object sender,KeyEventArgs e){ if(e.KeyCode==Keys.Escape)Close(); };
             pulse.Tick+=delegate { Invalidate(); }; pulse.Start();
         }
@@ -51,7 +54,7 @@ namespace QuotaWidget {
         }
         static void Bar(Graphics g,int y,double fraction,Color color) {
             using(var path=Round(20,y,W-40,7,3.5f))
-            using(var track=new SolidBrush(Color.FromArgb(227,232,240)))
+            using(var track=new SolidBrush(Color.FromArgb(48,48,51)))
             using(var active=new SolidBrush(color)) {
                 g.FillPath(track,path);
                 float width=(float)Math.Max(0,Math.Min(1,fraction))*(W-40);
@@ -81,18 +84,18 @@ namespace QuotaWidget {
             g.ScaleTransform(zoom,zoom); g.SmoothingMode=SmoothingMode.AntiAlias;
             g.TextRenderingHint=TextRenderingHint.ClearTypeGridFit;
             using(var edge=Round(.5f,.5f,Width/zoom-1,Height/zoom-1,18))
-            using(var pen=new Pen(Color.FromArgb(210,218,230)))g.DrawPath(pen,edge);
+            using(var pen=new Pen(Color.FromArgb(56,56,60)))g.DrawPath(pen,edge);
             Label(g,"Codex",17,14,90,19,ink,true);
             Label(g,"剩余额度",89,16,110,12,muted);
             var cx=codex();
-            WindowRow(g,50,false,cx==null?null:cx.FiveHourRemaining,cx==null?null:cx.FiveReset,Color.FromArgb(213,89,40));
-            WindowRow(g,102,true,cx==null?null:cx.WeekRemaining,cx==null?null:cx.WeekReset,Color.FromArgb(10,144,111));
-            using(var line=new Pen(Color.FromArgb(224,230,238)))g.DrawLine(line,20,160,W-20,160);
+            WindowRow(g,50,false,cx==null?null:cx.FiveHourRemaining,cx==null?null:cx.FiveReset,Color.FromArgb(255,132,83));
+            WindowRow(g,102,true,cx==null?null:cx.WeekRemaining,cx==null?null:cx.WeekReset,Color.FromArgb(102,231,162));
+            using(var line=new Pen(Color.FromArgb(44,44,47)))g.DrawLine(line,20,160,W-20,160);
             Label(g,"DeepSeek",17,172,115,18,ink,true);
             Label(g,"今日累计使用（估算）",140,174,186,12,muted,false,true);
             var ds=deepseek();
             int y=205;
-            var blue=Color.FromArgb(58,102,208);
+            var blue=Color.FromArgb(122,175,255);
             if(ds!=null && ds.Balances!=null)foreach(var item in ds.Balances) {
                 if(y+40>Height/zoom-42)break;
                 decimal spent=daily.Spent(item.Key), total=spent+Math.Max(0,item.Value);
@@ -105,7 +108,7 @@ namespace QuotaWidget {
             string message=warning();
             bool ok=String.IsNullOrWhiteSpace(message);
             Label(g,ok?"按今日采样的余额降幅累计，充值不计入支出":message,17,Height/zoom-38,W-34,11.5f,
-                ok?muted:Color.FromArgb(168,67,38));
+                ok?muted:Color.FromArgb(255,160,127));
         }
     }
 }

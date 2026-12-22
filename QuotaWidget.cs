@@ -369,44 +369,60 @@ namespace QuotaWidget {
             if(!demo)try { LocalState.AtomicWrite(ThemePath,Encoding.UTF8.GetBytes(ring?"ring":"classic")); }
             catch { storageWarning="主题保存失败"; }
         }
-        static void PaintRing(Graphics g,float scale,Color ink,double? left,string label,string balance,int width) {
-            g.ScaleTransform(scale,scale);
-            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using(var track=new Pen(Color.FromArgb(62,ink),2.7f))
-            using(var arc=new Pen(ink,2.7f))
-            using(var glyph=new Pen(ink,1.8f))
-            using(var face=DisplayFont(1))
-            using(var text=new SolidBrush(ink))
-            using(var secondary=new SolidBrush(Color.FromArgb(210,ink)))
-            using(var fmt=new StringFormat(StringFormat.GenericTypographic)) {
-                var bounds=new RectangleF(5,5,30,30);
+        double? ApiRemaining() {
+            if(deepseek==null || dsError!=null)return null;
+            if(deepseek.Balances.ContainsKey("CNY"))return daily.Remaining("CNY");
+            foreach(string currency in deepseek.Balances.Keys)return daily.Remaining(currency);
+            return null;
+        }
+        static void DrawGauge(Graphics g,float center,double? percent,bool api) {
+            var bounds=new RectangleF(center-11,2,22,22);
+            using(var track=new Pen(Color.FromArgb(66,Color.White),2))
+            using(var arc=new Pen(Color.White,2))
+            using(var face=new Font("Segoe UI Semibold",10.5f,FontStyle.Regular,GraphicsUnit.Pixel))
+            using(var fmt=new StringFormat { Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap }) {
                 g.DrawEllipse(track,bounds);
                 arc.StartCap=arc.EndCap=System.Drawing.Drawing2D.LineCap.Round;
-                if(left>=100)g.DrawEllipse(arc,bounds);
-                else if(left>0)g.DrawArc(arc,bounds,-90,(float)left.Value*3.6f);
-                glyph.StartCap=glyph.EndCap=System.Drawing.Drawing2D.LineCap.Round;
-                g.DrawLines(glyph,new PointF[]{new PointF(14,16),new PointF(18,20),new PointF(14,24)});
-                g.DrawLine(glyph,20,24,26,24);
-                fmt.FormatFlags|=StringFormatFlags.NoWrap;
-                fmt.Trimming=StringTrimming.EllipsisCharacter;
-                float w=width/scale-45;
-                g.DrawString(label,face,text,new RectangleF(43,4,w,16),fmt);
-                g.DrawString(balance,face,secondary,new RectangleF(43,20,w,17),fmt);
+                if(percent>=100)g.DrawEllipse(arc,bounds);
+                else if(percent>0)g.DrawArc(arc,bounds,-90,(float)percent.Value*3.6f);
+                if(api) {
+                    using(var stream=typeof(Widget).Assembly.GetManifestResourceStream("DeepSeek.png"))
+                    using(var image=Image.FromStream(stream))
+                    using(var attr=new ImageAttributes()) {
+                        // Preserve the logo's alpha mask and use white ink.
+                        var tint=new ColorMatrix();
+                        tint.Matrix40=tint.Matrix41=tint.Matrix42=1;
+                        attr.SetColorMatrix(tint);
+                        g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(image,new Rectangle((int)center-8,5,16,16),0,0,image.Width,image.Height,GraphicsUnit.Pixel,attr);
+                    }
+                } else {
+                    using(var mark=OpenAiMark.Create())
+                    using(var transform=new System.Drawing.Drawing2D.Matrix(.123f,0,0,.123f,center-11.07f,13-11.07f)) {
+                        mark.Transform(transform);
+                        g.FillPath(Brushes.White,mark);
+                    }
+                }
+                string text=percent.HasValue?percent.Value.ToString("0.#",CultureInfo.InvariantCulture)+"%":"—";
+                g.DrawString(text,face,Brushes.White,new RectangleF(center-19,25,38,14),fmt);
             }
+        }
+        static void PaintRings(Graphics g,float scale,double? left,double? balance) {
+            g.ScaleTransform(scale,scale);
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            DrawGauge(g,19,left,false);
+            DrawGauge(g,57,balance,true);
             g.ResetTransform();
         }
         void Render() {
             if(dead || !IsHandleCreated)return;
             string a=(demo ? "[演示] " : "")+(codex==null ? "Codex  "+(cxError=="等待刷新" ? cxError : "未连接 · 点击详情") : codex.Compact+(cxError==null ? "" : " [过期]"));
             string b=(demo ? "[演示] " : "")+(deepseek==null ? "DeepSeek  "+(String.IsNullOrWhiteSpace(key) ? "未设置密钥" : "未连接 · 点击详情") : deepseek.Compact+(dsError==null ? "" : " [过期]"));
-            int row,pad; Size size=MeasureTextBlock(currentDpi,a,b,out row,out pad);
+            int row=0,pad=0;
             float scale=currentDpi/96f;
             double? left=codex==null || cxError!=null ? null : codex.FiveHourRemaining;
-            string label=(demo?"[演示] ":"")+"Codex  5h  "+(left.HasValue?left.Value.ToString("0.#")+"%":"—");
-            if(ring) {
-                size=MeasureTextBlock(currentDpi,label,b,out row,out pad,100);
-                size=new Size(size.Width+(int)Math.Ceiling(39*scale),(int)Math.Ceiling(40*scale));
-            }
+            Size size=ring ? new Size((int)Math.Ceiling(76*scale),(int)Math.Ceiling(40*scale))
+                           : MeasureTextBlock(currentDpi,a,b,out row,out pad);
             Size=size;
             if(!dragging)Location=LocalState.Clamp(Location,size,Screen.FromPoint(Location).Bounds);
             using(var bitmap=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb)) {
@@ -414,7 +430,7 @@ namespace QuotaWidget {
                     // Alpha=1 preserves a rectangular hit surface while remaining visually transparent.
                     g.Clear(Color.FromArgb(1,0,0,0));g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                     format.FormatFlags |= StringFormatFlags.NoWrap;format.Trimming=StringTrimming.EllipsisCharacter;
-                    if(ring)PaintRing(g,scale,brush.Color,left,label,b,size.Width);
+                    if(ring)PaintRings(g,scale,left,ApiRemaining());
                     else {
                     g.DrawString(a,font,brush,new RectangleF(pad,pad,size.Width-2*pad,row),format);
                     if(codex!=null && codex.FiveHourRemaining.HasValue && cxError==null)
