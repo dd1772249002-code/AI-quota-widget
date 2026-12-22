@@ -28,16 +28,32 @@ namespace QuotaWidget {
             DoubleBuffered=true; BackColor=Color.Black;
             var ds=deepseek();
             int count=ds==null || ds.Balances==null ? 1 : Math.Max(1,ds.Balances.Count);
-            ClientSize=new Size((int)Math.Ceiling(W*zoom),(int)Math.Ceiling((248+count*56)*zoom));
+            ClientSize=new Size((int)Math.Ceiling(W*zoom),(int)Math.Ceiling((268+count*56)*zoom));
             using(var path=Round(0,0,Width,Height,18*zoom)) Region=new Region(path);
             var more=new Button { Text="完整详情  ›", FlatStyle=FlatStyle.Flat, ForeColor=muted,
-                Bounds=new Rectangle((int)(237*zoom),(int)(11*zoom),(int)(85*zoom),(int)(30*zoom)),
+                Bounds=new Rectangle((int)(207*zoom),(int)(11*zoom),(int)(85*zoom),(int)(30*zoom)),
                 Font=new Font("Microsoft YaHei UI",12*zoom,FontStyle.Regular,GraphicsUnit.Pixel), Cursor=Cursors.Hand };
             more.FlatAppearance.BorderSize=0;
             more.BackColor=Color.Black;
             more.FlatAppearance.MouseOverBackColor=Color.FromArgb(35,35,37);
             more.FlatAppearance.MouseDownBackColor=Color.FromArgb(53,53,57);
             more.Click+=delegate { Close(); details(); }; Controls.Add(more);
+            var close=new Button { AccessibleName="关闭详情", FlatStyle=FlatStyle.Flat,
+                Bounds=new Rectangle((int)(296*zoom),(int)(11*zoom),(int)(30*zoom),(int)(30*zoom)),
+                BackColor=Color.Black, Cursor=Cursors.Hand };
+            close.FlatAppearance.BorderSize=0;
+            close.FlatAppearance.MouseOverBackColor=more.FlatAppearance.MouseOverBackColor;
+            close.FlatAppearance.MouseDownBackColor=more.FlatAppearance.MouseDownBackColor;
+            close.Paint+=delegate(object sender,PaintEventArgs e) {
+                float c=close.Width/2f, r=4.5f*zoom;
+                e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                using(var pen=new Pen(muted,1.5f*zoom)) {
+                    pen.StartCap=pen.EndCap=LineCap.Round;
+                    e.Graphics.DrawLine(pen,c-r,c-r,c+r,c+r);
+                    e.Graphics.DrawLine(pen,c-r,c+r,c+r,c-r);
+                }
+            };
+            close.Click+=delegate { Close(); }; Controls.Add(close);
             Deactivate+=delegate { if(!Disposing && !IsDisposed && Visible)Close(); };
             KeyPreview=true; KeyDown+=delegate(object sender,KeyEventArgs e){ if(e.KeyCode==Keys.Escape)Close(); };
             pulse.Tick+=delegate { Invalidate(); }; pulse.Start();
@@ -97,7 +113,7 @@ namespace QuotaWidget {
             int y=205;
             var blue=Color.FromArgb(122,175,255);
             if(ds!=null && ds.Balances!=null)foreach(var item in ds.Balances) {
-                if(y+40>Height/zoom-42)break;
+                if(y+40>Height/zoom-62)break;
                 decimal spent=daily.Spent(item.Key), total=spent+Math.Max(0,item.Value);
                 string unit=item.Key=="CNY"?"¥":item.Key=="USD"?"$":item.Key+" ";
                 Label(g,unit+spent.ToString("0.00##"),18,y,144,16,blue,true);
@@ -107,8 +123,9 @@ namespace QuotaWidget {
             if(y==205) { Label(g,"--",18,y,120,16,muted); Bar(g,y+30,0,blue); }
             string message=warning();
             bool ok=String.IsNullOrWhiteSpace(message);
-            Label(g,ok?"按今日采样的余额降幅累计，充值不计入支出":message,17,Height/zoom-38,W-34,11.5f,
+            Label(g,ok?"按今日采样的余额降幅累计，充值不计入支出":message,17,Height/zoom-58,W-34,11.5f,
                 ok?muted:Color.FromArgb(255,160,127));
+            Label(g,"右键点击浮窗可打开设置",17,Height/zoom-38,W-34,11,Color.FromArgb(147,147,156));
         }
     }
 }

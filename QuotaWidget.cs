@@ -321,20 +321,30 @@ namespace QuotaWidget {
             classic.Click+=delegate { SwitchTheme(false); };
             menu.Items.Add(themes);
             menu.Items.Add("刷新",null,async delegate { await RefreshData(); });
-            menu.Items.Add("设置 DeepSeek 密钥（本机加密保存）",null,delegate { SetKey(); });
-            menu.Items.Add("清除 DeepSeek 密钥（含本地保存）",null,delegate {
+            menu.Items.Add("详情",null,delegate { Details(); });
+            menu.Items.Add(new ToolStripSeparator());
+            var keys=new ToolStripMenuItem("DeepSeek 密钥");
+            menu.Items.Add(keys);
+            keys.DropDownItems.Add("设置密钥…",null,delegate { SetKey(); });
+            keys.DropDownItems.Add("清除密钥",null,delegate {
                 if(demo)return;key=null;deepseek=null;dsError="尚未设置密钥";
                 try { LocalState.ClearKey();storageWarning=null; }catch { storageWarning="本地密钥删除失败，内存密钥已清除；请检查本机文件权限。";MessageBox.Show(this,storageWarning); } Render();
             });
-            menu.Items.Add("手选 Codex 程序路径（仅本次运行）",null,delegate { SelectCodex(); });
-            menu.Items.Add("Codex 恢复自动发现",null,delegate { Providers.SelectedCodex=null; ScheduleRefresh(); });
-            menu.Items.Add("详情",null,delegate { Details(); });
-            menu.Items.Add("显示/隐藏",null,delegate { if (Visible) Hide(); else { Show(); Render(); KeepOnTop(); } });
-            menu.Items.Add("回到天气旁",null,delegate { if(!demo)try { LocalState.ResetPosition(); }catch { storageWarning="保存的位置清除失败。"; }Place();Show();Render();KeepOnTop(); });
-            var startup=new ToolStripMenuItem("开机自启动（当前用户）") { Enabled=!demo };
+            var paths=new ToolStripMenuItem("Codex 路径");
+            menu.Items.Add(paths);
+            paths.DropDownItems.Add("选择程序…",null,delegate { SelectCodex(); });
+            paths.DropDownItems.Add("恢复自动发现",null,delegate { Providers.SelectedCodex=null; ScheduleRefresh(); });
+
+            var startup=new ToolStripMenuItem("开机自启动") { Enabled=!demo };
             menu.Items.Add(startup);
             menu.Opening+=delegate { if(!demo)try { startup.Checked=LocalState.StartupEnabled(); }catch { startup.Checked=false; } };
             startup.Click+=delegate { try { LocalState.SetStartup(!LocalState.StartupEnabled());startup.Checked=LocalState.StartupEnabled(); }catch(InvalidOperationException ex) { MessageBox.Show(this,ex.Message); }catch { MessageBox.Show(this,"自启动设置失败，请检查当前用户权限。"); } };
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("回到天气旁",null,delegate {
+                if(!demo)try { LocalState.ResetPosition(); }catch { storageWarning="保存的位置清除失败。"; }
+                Show(); Place(); KeepOnTop();
+            });
+            menu.Items.Add("显示/隐藏",null,delegate { if (Visible) Hide(); else { Show(); Render(); KeepOnTop(); } });
             menu.Items.Add("退出",null,delegate { Close(); });
             ContextMenuStrip=menu;
             tray.Icon=SystemIcons.Information; tray.Text="额度小条：点击查看详情"; tray.ContextMenuStrip=menu; tray.Visible=true;
@@ -342,17 +352,35 @@ namespace QuotaWidget {
             timer.Interval=120000; timer.Tick+=async delegate { await RefreshData(); };
             appearance.Interval=750; appearance.Tick+=delegate { bool theme=IsLight(); int dpi=ReadDpi(); if(theme!=lightTheme || dpi!=currentDpi) { lightTheme=theme;currentDpi=dpi;Render(); } KeepOnTop(); };
             Shown+=async delegate { currentDpi=ReadDpi();lightTheme=IsLight();Render();Place();
+                ModernMenu.Style(menu,lightTheme,currentDpi);
                 if(!demo)try { var saved=LocalState.LoadPosition();if(saved.HasValue)Location=LocalState.Clamp(saved.Value,Size,Screen.FromPoint(saved.Value).Bounds); }catch { storageWarning="保存的位置读取失败，已使用默认位置。"; }
                 KeepOnTop();timer.Start();appearance.Start();await RefreshData();if(smoke && !dead)Details(); };
             VisibleChanged+=delegate { if(Visible && IsHandleCreated) { Render();KeepOnTop(); } };
             FormClosed+=delegate { dead=true; timer.Stop();appearance.Stop();closing.Cancel();tray.Visible=false;tray.Dispose();timer.Dispose();appearance.Dispose();key=null; };
             if (smoke) { var exit=new System.Windows.Forms.Timer { Interval=2000 }; exit.Tick+=delegate { exit.Stop(); exit.Dispose(); Close(); }; exit.Start(); }
         }
+        internal static Point WeatherPoint(Rectangle screen,Rectangle taskbar,Size size,int dpi) {
+            // 自动隐藏时，任务栏可能仅有几像素可见，甚至位于相邻屏幕。
+            Rectangle visible=Rectangle.Intersect(screen,taskbar);
+            bool valid=visible.Width>=screen.Width/2 && visible.Height>0 && visible.Height<screen.Height/3;
+            int x=screen.Left+(int)Math.Round(82*dpi/96f);
+            int margin=Math.Max(1,(int)Math.Round(4*dpi/96f));
+            int y=screen.Bottom-size.Height-margin;
+            if(valid) {
+                if(visible.Height>=size.Height)y=visible.Top+(visible.Height-size.Height)/2;
+                else if(visible.Top<=screen.Top+margin)y=screen.Top+margin;
+            }
+            return LocalState.Clamp(new Point(x,y),size,screen);
+        }
         void Place() {
             Rectangle screen=Screen.PrimaryScreen.Bounds; Rect r;
-            if (GetWindowRect(FindWindow("Shell_TrayWnd",null),out r) && r.Bottom-r.Top < screen.Height/3 && r.Right-r.Left > 0) {
-                Left=Math.Max(r.Left,Math.Min(r.Right-Width,r.Left+(int)Math.Round(82*currentDpi/96f)));Top=r.Top+(r.Bottom-r.Top-Height)/2;
-            } else { Left=screen.Left+(int)Math.Round(82*currentDpi/96f);Top=screen.Bottom-Height-4; }
+            Rectangle taskbar=GetWindowRect(FindWindow("Shell_TrayWnd",null),out r)
+                ? Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom) : Rectangle.Empty;
+            // 先移到主屏，等窗口接收目标屏缩放后按实际尺寸重新定位。
+            Location=WeatherPoint(screen,taskbar,Size,currentDpi);
+            currentDpi=ReadDpi();
+            Render();
+            Location=WeatherPoint(screen,taskbar,Size,currentDpi);
         }
         void Down(object sender,MouseEventArgs e) { if(e.Button!=MouseButtons.Left)return; anchor=Cursor.Position; origin=Location; dragging=false; ((Control)sender).Capture=true; }
         void MovePointer(object sender,MouseEventArgs e) {
@@ -376,11 +404,9 @@ namespace QuotaWidget {
             return null;
         }
         static void DrawGauge(Graphics g,float center,double? percent,bool api) {
-            var bounds=new RectangleF(center-11,2,22,22);
+            var bounds=new RectangleF(center-12,4,24,24);
             using(var track=new Pen(Color.FromArgb(66,Color.White),2))
-            using(var arc=new Pen(Color.White,2))
-            using(var face=new Font("Segoe UI Semibold",10.5f,FontStyle.Regular,GraphicsUnit.Pixel))
-            using(var fmt=new StringFormat { Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap }) {
+            using(var arc=new Pen(Color.White,2)) {
                 g.DrawEllipse(track,bounds);
                 arc.StartCap=arc.EndCap=System.Drawing.Drawing2D.LineCap.Round;
                 if(percent>=100)g.DrawEllipse(arc,bounds);
@@ -394,17 +420,16 @@ namespace QuotaWidget {
                         tint.Matrix40=tint.Matrix41=tint.Matrix42=1;
                         attr.SetColorMatrix(tint);
                         g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(image,new Rectangle((int)center-8,5,16,16),0,0,image.Width,image.Height,GraphicsUnit.Pixel,attr);
+                        g.DrawImage(image,new Rectangle((int)center-8,8,16,16),0,0,image.Width,image.Height,GraphicsUnit.Pixel,attr);
                     }
                 } else {
                     using(var mark=OpenAiMark.Create())
-                    using(var transform=new System.Drawing.Drawing2D.Matrix(.123f,0,0,.123f,center-11.07f,13-11.07f)) {
+                    using(var transform=new System.Drawing.Drawing2D.Matrix(.123f,0,0,.123f,center-11.07f,16-11.07f)) {
                         mark.Transform(transform);
                         g.FillPath(Brushes.White,mark);
                     }
                 }
-                string text=percent.HasValue?percent.Value.ToString("0.#",CultureInfo.InvariantCulture)+"%":"—";
-                g.DrawString(text,face,Brushes.White,new RectangleF(center-19,25,38,14),fmt);
+
             }
         }
         static void PaintRings(Graphics g,float scale,double? left,double? balance) {
@@ -421,7 +446,7 @@ namespace QuotaWidget {
             int row=0,pad=0;
             float scale=currentDpi/96f;
             double? left=codex==null || cxError!=null ? null : codex.FiveHourRemaining;
-            Size size=ring ? new Size((int)Math.Ceiling(76*scale),(int)Math.Ceiling(40*scale))
+            Size size=ring ? new Size((int)Math.Ceiling(76*scale),(int)Math.Ceiling(32*scale))
                            : MeasureTextBlock(currentDpi,a,b,out row,out pad);
             Size=size;
             if(!dragging)Location=LocalState.Clamp(Location,size,Screen.FromPoint(Location).Bounds);
@@ -520,6 +545,13 @@ namespace QuotaWidget {
                 Assert(Data.Codex(old).Compact.Contains("5h 75%"),"legacy fallback, percent, null secondary");
                 Assert(Data.Codex(old).FiveHourRemaining==75,"5h remaining");
                 var multi=Data.Json("{\"rateLimits\":{\"primary\":{\"usedPercent\":99}},\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"usedPercent\":0,\"windowDurationMins\":10080,\"resetsAt\":1900000000}}}}");
+                var screen=new Rectangle(0,0,1920,1080);
+                var gauge=new Size(152,64);
+                Assert(Widget.WeatherPoint(screen,new Rectangle(0,984,1920,96),gauge,192)==new Point(164,1000),"weather alignment");
+                foreach(var bar in new[]{Rectangle.Empty,new Rectangle(0,1078,1920,96),new Rectangle(-1920,1040,1920,40),new Rectangle(0,-94,1920,96),new Rectangle(0,0,48,1080)}) {
+                    var pos=Widget.WeatherPoint(screen,bar,gauge,192);
+                    Assert(screen.Contains(new Rectangle(pos,gauge)),"weather stays inside primary screen");
+                }
                 DailyUsage.Test();
                 Assert(Data.Codex(multi).WeekRemaining==100 && Data.Codex(multi).WeekReset.HasValue,"weekly reset");
                 Assert(!Data.Codex(multi).FiveHourRemaining.HasValue,"7d has no meter");
